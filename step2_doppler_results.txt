@@ -1,0 +1,13 @@
+STEP 2 - fuel temperature (doppler) coefficient
+T_coolant = 700.0 K, rho_Na = 0.8513 g/cm3, rod_tip_z = 0.0 cm
+particles = 50000, batches = 350, inactive = 50
+
+T_fuel (K)   k_eff                  rho (pcm)
+     600     0.97309 +/- 0.00016     -2765.0 +/- 16.8
+     900     0.97159 +/- 0.00017     -2924.6 +/- 18.1
+    1200     0.97128 +/- 0.00016     -2956.7 +/- 17.1
+
+alpha_T^F = d(rho)/dT_F (pcm/K)
+  600 -> 900 K:  -0.532 +/- 0.082
+  900 -> 1200 K:  -0.107 +/- 0.083
+  at 900 K (600 -> 1200 K):  -0.320 +/- 0.040
