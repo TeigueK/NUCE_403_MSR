@@ -1,0 +1,6 @@
+STEP 1 - hot reference state
+T_fuel = 900 K, T_coolant/clad/lead/B4C = 700 K
+rho_Na = 0.8513 g/cm3, rho_Pb = 10.545 g/cm3, rod_tip_z = 0 cm
+particles = 50000, batches = 350, inactive = 50
+k_ref   = 0.97159 +/- 0.00017
+rho_ref = -2925 +/- 18 pcm
