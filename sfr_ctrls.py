@@ -196,8 +196,8 @@ core_lat.outer = sodium_mod_u
 
 ring_six = [ref_u] * 30
 ring_five = [main_fert_u] * 24
-ring_four = ([main_fert_u] + [ctrl_u])*9
-#ring_four = [main_fert_u]*18
+#ring_four = ([main_fert_u] + [ctrl_u])*9
+ring_four = [main_fert_u]*9
 ring_three = [main_fiss_u]*12
 ring_two = [main_fiss_u]*6
 ring_one = [main_fiss_u]*1
