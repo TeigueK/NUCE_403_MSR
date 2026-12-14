@@ -1,0 +1,124 @@
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+
+import matplotlib.pyplot as plt
+import numpy as np
+import openmc
+
+import sfr_flux_spectrum as flux_model
+
+
+AXIAL_BINS = 40
+HFP_TEMPERATURE = 800.0
+CONTROL_STATES = {"ACI": True, "ACO": False}
+
+
+def run_case(
+    state: str,
+    controls_in: bool,
+    xs_path: Path,
+    output_dir: Path,
+) -> np.ndarray:
+    case_name = f"hfp_{state.lower()}"
+    case_dir = output_dir / case_name
+    case_dir.mkdir(parents=True, exist_ok=True)
+
+    model = flux_model.make_model(controls_in, xs_path)
+    model.settings.temperature = {
+        "default": HFP_TEMPERATURE,
+        "method": "interpolation",
+    }
+
+    core_extent = 120.0 * flux_model.SCALE
+    mesh = openmc.RegularMesh()
+    mesh.dimension = (1, 1, AXIAL_BINS)
+    mesh.lower_left = (
+        -core_extent,
+        -core_extent,
+        flux_model.BOTTOM_Z,
+    )
+    mesh.upper_right = (
+        core_extent,
+        core_extent,
+        flux_model.TOP_Z,
+    )
+
+    power_tally = openmc.Tally(name="axial_recoverable_fission_power")
+    power_tally.filters = [openmc.MeshFilter(mesh)]
+    power_tally.scores = ["fission-q-recoverable"]
+    model.tallies.append(power_tally)
+
+    statepoint_path = model.run(cwd=case_dir)
+    with openmc.StatePoint(statepoint_path) as statepoint:
+        tally = statepoint.get_tally(name="axial_recoverable_fission_power")
+        power_by_bin = np.asarray(tally.mean).reshape(AXIAL_BINS)
+
+    mean_power = power_by_bin.mean()
+    if not np.isfinite(mean_power) or mean_power <= 0.0:
+        raise ValueError(f"{case_name} produced no positive axial fission power.")
+
+    return power_by_bin / mean_power
+
+
+def main() -> None:
+    xs_path = flux_model.cross_sections_path()
+    output_dir = Path(__file__).resolve().parent / "axial_power_results"
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    profiles = {}
+    for state, controls_in in CONTROL_STATES.items():
+        profiles[state] = run_case(
+            state,
+            controls_in,
+            xs_path,
+            output_dir,
+        )
+        print(f"Completed HFP {state} at {HFP_TEMPERATURE:g} K.")
+
+    z_edges_cm = np.linspace(
+        flux_model.BOTTOM_Z,
+        flux_model.TOP_Z,
+        AXIAL_BINS + 1,
+    )
+    length_m = (z_edges_cm[:-1] + z_edges_cm[1:] - 2 * flux_model.BOTTOM_Z) / 200.0
+    columns = [length_m, profiles["ACI"], profiles["ACO"]]
+    csv_path = output_dir / "axial_power_density_hfp_relative.csv"
+    np.savetxt(
+        csv_path,
+        np.column_stack(columns),
+        delimiter=",",
+        header="length_m,hfp_aci,hfp_aco",
+        comments="",
+    )
+
+    figure, axis = plt.subplots(figsize=(9, 5.5))
+    for state, profile in profiles.items():
+        axis.plot(
+            length_m,
+            profile,
+            color="tab:blue" if state == "ACI" else "tab:orange",
+            label=f"HFP {state}",
+        )
+    axis.axhline(1.0, color="gray", linestyle=":", label="Axial average")
+    axis.set(
+        xlabel="Axial length from core bottom (m)",
+        ylabel="Relative power density (axial mean = 1)",
+        title=f"Core-wide HFP axial fission-power density ({HFP_TEMPERATURE:g} K)",
+    )
+    axis.grid(True, alpha=0.25)
+    axis.legend()
+    figure.tight_layout()
+    plot_path = output_dir / "axial_power_density_hfp_relative.png"
+    figure.savefig(plot_path, dpi=200)
+    plt.close(figure)
+
+    print(f"Saved relative profiles: {csv_path}")
+    print(f"Saved plot: {plot_path}")
+    print("HFP profiles are normalized; the 20 MWth rating is not applied.")
+
+
+if __name__ == "__main__":
+    main()
