@@ -1,0 +1,307 @@
+import os
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+
+import matplotlib.pyplot as plt
+import numpy as np
+import openmc
+
+
+PIN_PITCH = 1.4
+ASSEMBLY_PITCH = 17 * PIN_PITCH
+ASSEMBLY_EDGE = ASSEMBLY_PITCH / np.sqrt(3)
+SCALE = ASSEMBLY_PITCH / 21.08
+
+BOTTOM_Z = -100.0
+TOP_Z = 100.0
+BATCHES = 225
+INACTIVE = 50
+PARTICLES = 25000
+ENERGY_MIN_EV = 1.0e-3
+ENERGY_MAX_EV = 1.0e7
+ENERGY_GROUPS = 200
+ENERGY_BOUNDS = np.logspace(
+    np.log10(ENERGY_MIN_EV), np.log10(ENERGY_MAX_EV), ENERGY_GROUPS + 1
+)
+ENERGY_MIDPOINTS = np.sqrt(ENERGY_BOUNDS[:-1] * ENERGY_BOUNDS[1:])
+LETHARGY_WIDTHS = np.log(ENERGY_BOUNDS[1:] / ENERGY_BOUNDS[:-1])
+
+
+def cross_sections_path() -> Path:
+    default_path = (
+        Path.home()
+        / "openmc-data"
+        / "endfb-viii.1-hdf5"
+        / "cross_sections.xml"
+    )
+    path = Path(os.environ.get("OPENMC_CROSS_SECTIONS", str(default_path))).expanduser()
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"OpenMC cross-sections XML not found: {path}. "
+            "Set OPENMC_CROSS_SECTIONS to the complete library's cross_sections.xml."
+        )
+
+    root = ET.parse(path).getroot()
+    missing = [
+        path.parent / library.attrib["path"]
+        for library in root.findall("library")
+        if library.attrib.get("type") == "neutron"
+        and not (path.parent / library.attrib["path"]).is_file()
+    ]
+    if missing:
+        examples = ", ".join(str(item) for item in missing[:3])
+        raise FileNotFoundError(
+            f"{len(missing)} neutron-data files referenced by {path} are missing "
+            f"(for example: {examples}). Extract the complete OpenMC data archive."
+        )
+    return path.resolve()
+
+
+def make_model(controls_in: bool, xs_path: Path) -> openmc.Model:
+    openmc.config["cross_sections"] = str(xs_path)
+
+    fuel_fert = openmc.Material(name="U-Pu-Zr")
+    fuel_fert.add_nuclide("Pu238", 0.02, "wo")
+    fuel_fert.add_nuclide("Pu239", 0.06, "wo")
+    fuel_fert.add_nuclide("Pu240", 0.03, "wo")
+    fuel_fert.add_nuclide("Pu241", 0.04, "wo")
+    fuel_fert.add_element("Zr", 0.10, "wo")
+    fuel_fert.add_element("U", 0.75, "wo")
+    fuel_fert.set_density("g/cm3", 16.0)
+
+    fuel_fiss = openmc.Material(name="U-Zr")
+    fuel_fiss.add_element("U", 0.9, "wo")
+    fuel_fiss.add_element("Zr", 0.1, "wo")
+    fuel_fiss.set_density("g/cm3", 16.0)
+
+    coolant = openmc.Material(name="Sodium Coolant")
+    coolant.add_element("Na", 1.0)
+    coolant.set_density("g/cm3", 0.96)
+
+    clad = openmc.Material(name="SS316 Cladding")
+    clad.set_density("g/cm3", 7.98)
+    for element, fraction in (
+        ("Fe", 0.655),
+        ("Cr", 0.170),
+        ("Ni", 0.120),
+        ("Mo", 0.025),
+        ("Mn", 0.020),
+        ("Si", 0.010),
+    ):
+        clad.add_element(element, fraction, "wo")
+
+    reflector = openmc.Material(name="Lead Reflector")
+    reflector.add_element("Pb", 1.0)
+    reflector.set_density("g/cm3", 11.34)
+
+    control_rod = openmc.Material(name="B4C Control Rod")
+    control_rod.add_nuclide("B10", 3.0, "ao")
+    control_rod.add_nuclide("B11", 1.0, "ao")
+    control_rod.add_element("C", 1.0, "ao")
+    control_rod.set_density("g/cm3", 2.52)
+
+    materials = openmc.Materials([fuel_fiss, fuel_fert, coolant, clad, reflector, control_rod])
+
+    fuel_or = openmc.ZCylinder(r=0.943 / 2)
+    clad_ir = openmc.ZCylinder(r=0.973 / 2)
+    clad_or = openmc.ZCylinder(r=1.073 / 2)
+    top = openmc.ZPlane(z0=TOP_Z, boundary_type="vacuum")
+    bottom = openmc.ZPlane(z0=BOTTOM_Z, boundary_type="vacuum")
+
+    assert PIN_PITCH >= 2 * clad_or.r, "PIN_PITCH is smaller than the pin diameter"
+
+    fuel_region = -fuel_or & -top & +bottom
+    gap_region = +fuel_or & -clad_ir & -top & +bottom
+    clad_region = +clad_ir & -clad_or & -top & +bottom
+    moderator_region = +clad_or & -top & +bottom
+
+    def make_pin(fuel: openmc.Material, name: str) -> openmc.Universe:
+        cells = [
+            openmc.Cell(fill=fuel, region=fuel_region),
+            openmc.Cell(fill=coolant, region=gap_region),
+            openmc.Cell(fill=clad, region=clad_region),
+            openmc.Cell(fill=coolant, region=moderator_region),
+        ]
+        return openmc.Universe(name=name, cells=cells)
+
+    fiss_u = make_pin(fuel_fiss, "fissionable pin")
+    fert_u = make_pin(fuel_fert, "fertile pin")
+    sodium_mod_u = openmc.Universe(
+        name="sodium fill",
+        cells=[openmc.Cell(fill=coolant)],
+    )
+
+    def make_assembly_lattice(
+        name: str, pin_universe: openmc.Universe
+    ) -> openmc.HexLattice:
+        lattice = openmc.HexLattice(name=name)
+        lattice.center = (0.0, 0.0)
+        lattice.pitch = (PIN_PITCH,)
+        lattice.orientation = "x"
+        lattice.outer = sodium_mod_u
+        lattice.universes = [
+            [pin_universe] * (6 * ring) for ring in range(8, 0, -1)
+        ] + [[pin_universe]]
+        return lattice
+
+    fiss_lat = make_assembly_lattice("fissionable assembly", fiss_u)
+    fert_lat = make_assembly_lattice("fertile assembly", fert_u)
+
+    fiss_prism = -openmc.model.HexagonalPrism(edge_length=ASSEMBLY_EDGE, orientation="x")
+    fiss_assembly = openmc.Cell(fill=fiss_lat, region=fiss_prism & -top & +bottom)
+    fiss_surround = openmc.Cell(fill=coolant, region=~fiss_prism & -top & +bottom)
+    main_fiss_u = openmc.Universe(
+        name="fissionable assembly universe",
+        cells=[fiss_assembly, fiss_surround],
+    )
+
+    fert_prism = -openmc.model.HexagonalPrism(edge_length=ASSEMBLY_EDGE)
+    fert_assembly = openmc.Cell(fill=fert_lat, region=fert_prism & -top & +bottom)
+    fert_surround = openmc.Cell(fill=coolant, region=~fert_prism & -top & +bottom)
+    main_fert_u = openmc.Universe(
+        name="fertile assembly universe",
+        cells=[fert_assembly, fert_surround],
+    )
+
+    absorber_region = -openmc.ZCylinder(r=8.0) & -top & +bottom
+    rod_gap_or = openmc.ZCylinder(r=8.1)
+    rod_clad_or = openmc.ZCylinder(r=8.6)
+    rod_cells = [
+        openmc.Cell(fill=control_rod, region=absorber_region),
+        openmc.Cell(
+            fill=coolant,
+            region=+openmc.ZCylinder(r=8.0) & -rod_gap_or & -top & +bottom,
+        ),
+        openmc.Cell(
+            fill=clad,
+            region=+rod_gap_or & -rod_clad_or & -top & +bottom,
+        ),
+        openmc.Cell(
+            fill=coolant,
+            region=+rod_clad_or & -top & +bottom,
+        ),
+    ]
+    control_u = openmc.Universe(name="control rod universe", cells=rod_cells)
+    control_slot_u = control_u if controls_in else sodium_mod_u
+
+    reflector_u = openmc.Universe(
+        name="reflector universe",
+        cells=[openmc.Cell(fill=reflector)],
+    )
+    core_lat = openmc.HexLattice(name="core")
+    core_lat.center = (0.0, 0.0)
+    core_lat.pitch = (ASSEMBLY_PITCH,)
+    core_lat.outer = sodium_mod_u
+
+    core_lat.universes = [
+        [reflector_u] * 30,
+        [main_fert_u] * 24,
+        [main_fert_u, control_slot_u] * 9,
+        [main_fiss_u] * 12,
+        [main_fiss_u] * 6,
+        [main_fiss_u],
+    ]
+
+    outer_core_surface = -openmc.model.HexagonalPrism(
+        edge_length=120.0 * SCALE,
+        boundary_type="vacuum",
+    )
+    core = openmc.Cell(fill=core_lat, region=outer_core_surface & -top & +bottom)
+    geometry = openmc.Geometry(openmc.Universe(name="root universe", cells=[core]))
+
+    flux_tally = openmc.Tally(name="core_flux_spectrum")
+    flux_tally.filters = [openmc.CellFilter(core), openmc.EnergyFilter(ENERGY_BOUNDS)]
+    flux_tally.scores = ["flux"]
+    tallies = openmc.Tallies([flux_tally])
+
+    source = openmc.IndependentSource(
+        space=openmc.stats.Box(
+            [-125 * SCALE, -125 * SCALE, -90],
+            [125 * SCALE, 125 * SCALE, 90],
+        ),
+        constraints={"fissionable": True},
+    )
+    settings = openmc.Settings()
+    settings.run_mode = "eigenvalue"
+    settings.source = source
+    settings.batches = BATCHES
+    settings.inactive = INACTIVE
+    settings.particles = PARTICLES
+    settings.source_rejection_fraction = 0.01
+    settings.temperature = {"default": 294, "method": "interpolation"}
+    settings.statepoint = {"batches": [BATCHES]}
+
+    return openmc.Model(geometry, materials, settings, tallies)
+
+
+def run_case(name: str, controls_in: bool, xs_path: Path, output_dir: Path):
+    case_dir = output_dir / name
+    case_dir.mkdir(parents=True, exist_ok=True)
+    model = make_model(controls_in, xs_path)
+    statepoint_path = model.run(cwd=case_dir)
+
+    with openmc.StatePoint(statepoint_path) as statepoint:
+        tally = statepoint.get_tally(name="core_flux_spectrum")
+        group_flux = np.asarray(tally.mean).reshape(ENERGY_GROUPS)
+
+    total_flux = group_flux.sum()
+    if not np.isfinite(total_flux) or total_flux <= 0.0:
+        raise ValueError(f"{name} produced no positive tally flux.")
+
+    return ENERGY_MIDPOINTS, group_flux / (total_flux * LETHARGY_WIDTHS)
+
+
+def main() -> None:
+    xs_path = cross_sections_path()
+    output_dir = Path(__file__).resolve().parent / "flux_spectrum_results"
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    spectra = {
+        name: run_case(name, controls_in, xs_path, output_dir)
+        for name, controls_in in (
+            ("all_controls_in", True),
+            ("all_controls_out", False),
+        )
+    }
+    energy, controls_in = spectra["all_controls_in"]
+    _, controls_out = spectra["all_controls_out"]
+
+    csv_path = output_dir / "flux_spectrum_per_lethargy.csv"
+    np.savetxt(
+        csv_path,
+        np.column_stack((energy, controls_in, controls_out)),
+        delimiter=",",
+        header=(
+            "energy_eV,all_controls_in_relative_flux_per_lethargy,"
+            "all_controls_out_relative_flux_per_lethargy"
+        ),
+        comments="",
+    )
+
+    figure, axis = plt.subplots(figsize=(8, 5))
+    axis.step(energy, controls_in, where="mid", label="All controls in")
+    axis.step(energy, controls_out, where="mid", label="All controls out")
+    axis.set(
+        xscale="log",
+        yscale="log",
+        xlabel="Energy (eV)",
+        ylabel="Relative flux per unit lethargy (n/cm^2-s)",
+        title="Neutron flux spectrum per unit lethargy (294K)",
+    )
+    axis.grid(True, which="both", alpha=0.25)
+    axis.legend()
+    figure.tight_layout()
+    plot_path = output_dir / "flux_spectrum_per_lethargy.png"
+    figure.savefig(plot_path, dpi=200)
+    plt.close(figure)
+
+    print(f"Saved plot: {plot_path}")
+    print(f"Saved data: {csv_path}")
+
+
+if __name__ == "__main__":
+    main()
