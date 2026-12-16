@@ -2,9 +2,10 @@ import openmc
 import numpy as np
 import matplotlib.pyplot as plt
 
-#get cross-section data
 
 openmc.config['cross_sections'] = "endfb80/endfb-viii.1-hdf5/cross_sections.xml"
+
+
 
 
 PIN_PITCH = 1.4
@@ -15,6 +16,7 @@ SCALE = ASSEMBLY_PITCH / 21.08
 
 #defining materials
 
+#fertile is a bit of a misnomer, but i don't feel like changing it at this point
 #outer rings of fuel with fissionable material. some amount of pu240 to breed pu241.
 #will evaluate later on whether a greater fertile load is needed
 
@@ -197,11 +199,10 @@ core_lat.outer = sodium_mod_u
 ring_six = [ref_u] * 30
 ring_five = [main_fert_u] * 24
 #ring_four = ([main_fert_u] + [ctrl_u])*9
-ring_four = ([main_fert_u]+[sodium_mod_u])*9
+ring_four = [main_fert_u]*18
 ring_three = [main_fiss_u]*12
 ring_two = [main_fiss_u]*6
 ring_one = [main_fiss_u]*1
-
 
 outer_core_surface = -openmc.model.HexagonalPrism(edge_length=120.0 * SCALE, boundary_type='vacuum')
 
@@ -218,8 +219,9 @@ core_lat.universes = [ring_six,
 geom = openmc.Geometry(main_u)
 geom.export_to_xml()
 
-# OpenMC simulation parameters
+#simulation parameters
 
+#scale is a correction factor for after we changed fuel element pitch
 lower_left = [-125 * SCALE, -125 * SCALE, -90]
 upper_right = [125 * SCALE, 125 * SCALE, 90]
 uniform_dist = openmc.stats.Box(lower_left, upper_right)
