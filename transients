@@ -1,0 +1,87 @@
+import matplotlib.pyplot as plt
+import numpy as np
+from scipy.integrate import solve_ivp
+
+# --- Illustrative UTOP parameters for ~20 MWth metallic fast core ---
+P0 = 20.0e6          # Initial power [W]
+T0 = 800.0           # Initial effective fuel/core temperature [K]
+beta_eff = 0.0040    # Effective delayed neutron fraction [-]
+Lambda = 5.0e-7      # Prompt neutron generation time [s]
+lam = 0.08           # One-group delayed neutron decay constant [s^-1]
+alpha_dollar_T = -0.0025  # Temperature reactivity feedback [$/K] (-0.25 cents/K)
+C_th = 1.2e7         # Effective lumped thermal heat capacity [J/K]
+
+rho_ext_max = 0.65   # Peak external reactivity insertion [$]
+t_ramp = 0.5         # Rod withdrawal ramp duration [s]
+t_end = 40.0         # Simulation horizon [s]
+
+
+def rho_ext_dollars(t):
+    if t <= 0.0:
+        return 0.0
+    elif t < t_ramp:
+        return rho_ext_max * (t / t_ramp)
+    else:
+        return rho_ext_max
+
+
+def rhs(t, y):
+    P, C, T = y
+    rho_net = rho_ext_dollars(t) + alpha_dollar_T * (T - T0)
+    dP_dt = (beta_eff / Lambda) * (rho_net - 1.0) * P + lam * C
+    dC_dt = (beta_eff / Lambda) * P - lam * C
+    dT_dt = (P - P0) / C_th
+    return [dP_dt, dC_dt, dT_dt]
+
+
+# Initial equilibrium state
+C0 = (beta_eff / (lam * Lambda)) * P0
+y0 = [P0, C0, T0]
+
+# Integrate stiff point-kinetics system
+sol = solve_ivp(
+    rhs,
+    t_span=(0.0, t_end),
+    y0=y0,
+    method="Radau",
+    rtol=1e-8,
+    atol=[1e-2, 1e-2, 1e-6],
+    dense_output=True,
+)
+
+t_eval = np.linspace(0.0, t_end, 2000)
+P_t, C_t, T_t = sol.sol(t_eval)
+rho_net_t = np.array([rho_ext_dollars(t) for t in t_eval]) + alpha_dollar_T * (T_t - T0)
+
+# Analytical asymptotic temperature rise (adiabatic limit with no heat removal)
+dT_eq_analytic = -rho_ext_max / alpha_dollar_T
+T_eq_analytic = T0 + dT_eq_analytic
+
+print(f"Peak power:            {np.max(P_t) / 1e6:.2f} MW")
+print(f"Final power (t={t_end}s): {P_t[-1] / 1e6:.2f} MW")
+print(f"Max temperature:       {np.max(T_t):.1f} K (Delta T = {np.max(T_t) - T0:.1f} K)")
+print(f"Adiabatic T_eq limit:  {T_eq_analytic:.1f} K (Delta T = {dT_eq_analytic:.1f} K)")
+
+# Plot power, temperature, and net reactivity
+fig, axes = plt.subplots(3, 1, figsize=(8, 8), sharex=True)
+
+axes[0].plot(t_eval, P_t / 1e6, lw=2)
+axes[0].set_ylabel("Power [MW]")
+axes[0].set_title("UTOP Point-Kinetics Transient (+$0.65 Ramp in 0.5 s, No Scram)")
+axes[0].grid(True)
+
+axes[1].plot(t_eval, T_t, color="tab:red", lw=2, label="Simulated T(t)")
+axes[1].axhline(T_eq_analytic, color="k", ls="--", lw=1.2, label=f"Adiabatic limit ({T_eq_analytic:.0f} K)")
+axes[1].set_ylabel("Temperature [K]")
+axes[1].legend(loc="lower right")
+axes[1].grid(True)
+
+axes[2].plot(t_eval, rho_net_t * 100.0, color="tab:green", lw=2)
+axes[2].axhline(0.0, color="k", ls=":", lw=1)
+axes[2].set_xlabel("Time [s]")
+axes[2].set_ylabel("Net Reactivity [¢]")
+axes[2].grid(True)
+
+plt.tight_layout()
+plt.savefig("utop_point_kinetics.png", dpi=200)
+plt.show()
