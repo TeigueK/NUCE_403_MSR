@@ -5,9 +5,9 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import openmc.deplete
 
-# ---------------- depletion inputs ----------------
-CHAIN_FILE = "endfb80/chain_endfb81_fast.xml"   # fast-spectrum chain; set your path
-POWER_MWTH = 20.0                    # PLACEHOLDER: set your thermal power
+#depletion inputs
+CHAIN_FILE = "endfb80/chain_endfb81_fast.xml" 
+POWER_MWTH = 20.0                   
 TIME_STEPS = [0.1, 0.2, 0.4, 0.8, 1.6, 2.5, 5, 10, 20, 40, 80, 100, 200, 400, 800]
 
 #get cross-section data
@@ -22,6 +22,7 @@ SCALE = ASSEMBLY_PITCH / 21.08
 
 #defining materials
 
+#fertile is a bit of a misnomer, but i don't feel like changing it at this point
 #outer rings of fuel with fissionable material. some amount of pu240 to breed pu241.
 #will evaluate later on whether a greater fertile load is needed
 
@@ -224,7 +225,7 @@ core_lat.universes = [ring_six,
 geom = openmc.Geometry(main_u)
 geom.export_to_xml()
 
-# OpenMC simulation parameters
+#simulation params
 
 lower_left = [-125, -125, -90]
 upper_right = [125, 125, 90]
@@ -233,16 +234,16 @@ src = openmc.IndependentSource(space=uniform_dist, constraints={"fissionable": T
 
 settings = openmc.Settings()
 settings.source = src
-settings.batches = 100
-settings.inactive = 50
-settings.particles = 10000
+settings.batches = 200
+settings.inactive = 25
+settings.particles = 100
 settings.source_rejection_fraction = 0.01
 settings.temperature = {'default': 800,
     'method': 'interpolation'
 }
 
-# ---------------- depletion ----------------
-# Fuel volumes: pins per assembly x assemblies of each type x pin volume
+#volume calculation, fed into op, get all fuel atoms accounted for
+
 pin_volume = np.pi * fuel_or.r**2 * (top.z0 - bottom.z0)
 pins = 1 + sum(6 * i for i in range(1, 9))                  # 217
 assemblies = [u for ring in core_lat.universes for u in ring]
@@ -251,7 +252,6 @@ fuel_fert.volume = assemblies.count(main_fert_u) * pins * pin_volume
 
 model = openmc.Model(geom, materials_file, settings)
 
-# "average" uses fission yields suited to the actual spectrum (the default is thermal)
 op = openmc.deplete.CoupledOperator(model, CHAIN_FILE, fission_yield_mode="average")
 print(f"Heavy metal: {op.heavy_metal / 1e6:.1f} t, "
       f"specific power: {POWER_MWTH * 1e6 / op.heavy_metal:.1f} W/gHM")
@@ -260,7 +260,8 @@ integrator = openmc.deplete.CECMIntegrator(
     op, TIME_STEPS, power=POWER_MWTH * 1e6, timestep_units="d")
 integrator.integrate()
 
-# ---------------- plot ----------------
+#plotting
+
 results = openmc.deplete.Results("depletion_results.h5")
 time, keff = results.get_keff(time_units="d")
 k, sigma = keff[:, 0], keff[:, 1]
